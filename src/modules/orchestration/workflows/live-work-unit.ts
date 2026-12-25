@@ -42,6 +42,8 @@ export interface LiveWorkUnitInput {
   maxModelCalls?: number;
   /** Legacy higher-level input mapped exactly at the provider boundary. */
   maxTurns?: number;
+  /** Optional stricter per-call reservation; see ProviderExecutionRequest. */
+  requestedOutputTokenAllowance?: number;
   modelCallKind?: ModelCallKind;
   providerTransitionFrom?: ProviderId | null;
   handoffFrom?: string | null;
@@ -99,6 +101,7 @@ export async function executeLiveWorkUnit(
     maxModelCalls,
     maxOutputTokens: input.maxOutputTokens,
     maxTurns: maxModelCalls,
+    requestedOutputTokenAllowance: input.requestedOutputTokenAllowance,
     modelCallKind: input.modelCallKind ?? "initial",
     providerTransitionFrom: input.providerTransitionFrom ?? null,
     handoffFrom: input.handoffFrom ?? null,

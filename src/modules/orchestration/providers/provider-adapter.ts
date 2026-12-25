@@ -44,6 +44,14 @@ export interface ProviderExecutionRequest {
   maxOutputTokens: number;
   /** Legacy provider-boundary alias. It must equal maxModelCalls exactly. */
   maxTurns: number;
+  /**
+   * Optional stricter output-token reservation for this one call (ADR-0023's
+   * `requestedPerCallTokenCap`). It can only lower the allowance, never widen
+   * lineage capacity. Omitted, the call reserves everything that remains, so a
+   * call settled without authoritative usage leaves nothing for a retry,
+   * fallback, or handoff. A caller that needs one must reserve less here.
+   */
+  requestedOutputTokenAllowance?: number;
   modelCallKind: ModelCallKind;
   providerTransitionFrom?: ProviderId | null;
   handoffFrom?: string | null;

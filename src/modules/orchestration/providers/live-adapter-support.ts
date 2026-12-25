@@ -14,7 +14,10 @@ import {
 import { normalizeProviderUsage } from "../telemetry/normalize-usage.ts";
 import { prepareProviderRun } from "../telemetry/redaction.ts";
 import { isTrustedCodexCliTransport } from "./codex/codex-cli-transport.ts";
-import { isTrustedHttpProviderTransport } from "./http-provider-transport.ts";
+import {
+  isDefinitiveProviderRejection,
+  isTrustedHttpProviderTransport,
+} from "./http-provider-transport.ts";
 import {
   ProviderExecutionError,
   type ProviderExecutionRequest,
@@ -323,16 +326,30 @@ export async function executeBudgetedProviderCall(options: {
       false,
     );
   }
+  const callerAllowance = request.requestedOutputTokenAllowance;
+  if (
+    callerAllowance !== undefined &&
+    (!Number.isInteger(callerAllowance) ||
+      callerAllowance <= 0 ||
+      callerAllowance > request.maxOutputTokens)
+  ) {
+    throw new ProviderExecutionError(
+      provider,
+      "policy",
+      "A per-call output-token allowance must be a positive integer within the lineage ceiling.",
+      false,
+    );
+  }
   try {
     await transport.validateBeforeInvocation?.(provider);
   } catch (error) {
     throw asProviderExecutionError(provider, error);
   }
   const remainingOutputTokens = request.budgetLedger.snapshot().outputTokensRemaining;
-  const requestedOutputTokenAllowance = Math.min(
-    request.maxOutputTokens,
-    Math.max(1, remainingOutputTokens),
-  );
+  // An explicit allowance is never shrunk to fit: admission denies it when it
+  // exceeds what remains.
+  const requestedOutputTokenAllowance =
+    callerAllowance ?? Math.min(request.maxOutputTokens, Math.max(1, remainingOutputTokens));
   let reservation: ExecutionBudgetReservation;
   try {
     reservation = await request.budgetLedger.admitModelCall({
@@ -388,11 +405,19 @@ export async function executeBudgetedProviderCall(options: {
   try {
     response = await transport.invoke(provider, payload);
   } catch (error) {
+    const rejected =
+      isTrustedHttpProviderTransport(transport) && isDefinitiveProviderRejection(error);
     try {
+      // A definitive rejection proves the remote call ended, so the lineage may
+      // continue on another provider. It carries no authoritative usage, so the
+      // full reservation is still charged.
+      if (rejected) {
+        await request.budgetLedger.markRemoteInvocationTerminal(reservation.budgetReservationId);
+      }
       await request.budgetLedger.settleConservative(
         reservation.budgetReservationId,
         null,
-        "provider-invocation-error-or-uncertainty",
+        rejected ? "provider-rejected-request" : "provider-invocation-error-or-uncertainty",
       );
     } catch (settlementError) {
       throw asProviderExecutionError(provider, settlementError);
@@ -401,9 +426,9 @@ export async function executeBudgetedProviderCall(options: {
   }
 
   try {
-    // A returned response is the only terminal signal the current trusted
-    // direct-HTTP transport actually has. Local timeout/abort/network failure
-    // paths never reach this durable transition and remain UNRESOLVED.
+    // A returned response is terminal, as is a definitive provider rejection
+    // (handled above). Local timeout/abort/network failures and ambiguous HTTP
+    // errors never reach this durable transition and remain UNRESOLVED.
     await request.budgetLedger.markRemoteInvocationTerminal(reservation.budgetReservationId);
   } catch (error) {
     throw asProviderExecutionError(provider, error);

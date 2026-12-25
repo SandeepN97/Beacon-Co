@@ -1053,8 +1053,10 @@ export class ExecutionBudgetLedger {
 
   /**
    * Records the only terminal proof currently available to the direct HTTP
-   * adapters: their exact trusted transport returned a complete response.
-   * A timeout, abort, network error, crash, or lease expiry never calls this.
+   * adapters: their exact trusted transport returned a complete response, or
+   * the provider definitively rejected the request (for example HTTP 429).
+   * A timeout, abort, network error, ambiguous HTTP error, crash, or lease
+   * expiry never calls this.
    */
   async markRemoteInvocationTerminal(budgetReservationId: string): Promise<void> {
     await this.runMutation((draft) => {

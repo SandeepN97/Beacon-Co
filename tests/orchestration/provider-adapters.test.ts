@@ -583,6 +583,123 @@ describe("provider-neutral live adapters", () => {
     });
   });
 
+  it("lets an ordinary provider switch continue on the same lineage after a definitive capacity rejection", async () => {
+    const providerRequest = await executionRequest({
+      maxModelCalls: 5,
+      maxTurns: 5,
+      maxOutputTokens: 4000,
+    });
+    const { transport: claudeTransport, invocations: claudeInvocations } = trustedTransport(
+      { type: "error", error: { type: "rate_limit_error" } },
+      { status: 429 },
+    );
+    await expect(
+      new ClaudeAdapter(claudeTransport, clock()).execute({
+        ...providerRequest,
+        requestedOutputTokenAllowance: 1200,
+      }),
+    ).rejects.toMatchObject({ category: "capacity", retryable: true, statusCode: 429 });
+    expect(claudeInvocations).toMatchObject([{ max_tokens: 1200 }]);
+    // No authoritative usage exists, so the reservation is still charged in full.
+    expect(providerRequest.budgetLedger.snapshot()).toMatchObject({
+      modelCallsInitiated: 1,
+      modelCallsRemaining: 4,
+      observedOutputTokens: null,
+      policyChargedOutputTokens: 1200,
+      outputTokensRemaining: 2800,
+      reservations: [
+        {
+          state: "SETTLED_CONSERVATIVE",
+          remoteInvocationState: "TERMINAL",
+          terminalReason: "provider-rejected-request",
+        },
+      ],
+    });
+
+    const { transport: codexTransport, invocations: codexInvocations } = trustedTransport({
+      id: "resp_after_switch",
+      status: "completed",
+      model: "codex-test",
+      usage: { input_tokens: 4, output_tokens: 10, total_tokens: 14 },
+      output: [{ type: "message", content: [{ type: "output_text", text: "ready" }] }],
+    });
+    const result = await new CodexAdapter(codexTransport, clock()).execute({
+      ...providerRequest,
+      providerRunId: "provider-run-after-switch",
+      modelCallKind: "handoff",
+      providerTransitionFrom: "claude",
+      handoffFrom: providerRequest.providerRunId,
+    });
+    expect(result.outputText).toBe("ready");
+    expect(codexInvocations).toMatchObject([{ max_output_tokens: 2800 }]);
+    expect(providerRequest.budgetLedger.snapshot()).toMatchObject({
+      modelCallsInitiated: 2,
+      modelCallsRemaining: 3,
+      policyChargedOutputTokens: 1210,
+    });
+  });
+
+  it.each([400, 401, 403, 404, 413, 422, 429])(
+    "records HTTP %i as a terminal provider rejection without releasing its reservation",
+    async (status) => {
+      const providerRequest = await executionRequest();
+      const { transport } = trustedTransport({}, { status });
+      await expect(
+        new ClaudeAdapter(transport, clock()).execute(providerRequest),
+      ).rejects.toMatchObject({ statusCode: status });
+      expect(providerRequest.budgetLedger.snapshot()).toMatchObject({
+        policyChargedOutputTokens: 100,
+        outputTokensRemaining: 0,
+        reservations: [{ state: "SETTLED_CONSERVATIVE", remoteInvocationState: "TERMINAL" }],
+      });
+    },
+  );
+
+  it.each([408, 409, 500, 502, 503, 504, 529])(
+    "keeps the lineage blocked after ambiguous HTTP %i even when budget remains",
+    async (status) => {
+      const providerRequest = await executionRequest();
+      const { transport } = trustedTransport({}, { status });
+      await expect(
+        new ClaudeAdapter(transport, clock()).execute({
+          ...providerRequest,
+          requestedOutputTokenAllowance: 40,
+        }),
+      ).rejects.toMatchObject({ statusCode: status });
+      expect(providerRequest.budgetLedger.snapshot()).toMatchObject({
+        outputTokensRemaining: 60,
+        reservations: [{ state: "SETTLED_CONSERVATIVE", remoteInvocationState: "UNRESOLVED" }],
+      });
+      const { transport: codexTransport, invocations } = trustedTransport({});
+      await expect(
+        new CodexAdapter(codexTransport, clock()).execute({
+          ...providerRequest,
+          providerRunId: "provider-run-must-not-switch",
+        }),
+      ).rejects.toMatchObject({ category: "policy", retryable: false });
+      expect(invocations).toHaveLength(0);
+    },
+  );
+
+  it.each([0, -1, 1.5, Number.NaN, 101])(
+    "rejects a per-call output allowance of %s before invocation",
+    async (requestedOutputTokenAllowance) => {
+      const providerRequest = await executionRequest();
+      const { transport, invocations } = trustedTransport({});
+      await expect(
+        new ClaudeAdapter(transport, clock()).execute({
+          ...providerRequest,
+          requestedOutputTokenAllowance,
+        }),
+      ).rejects.toMatchObject({ category: "policy", retryable: false });
+      expect(invocations).toHaveLength(0);
+      expect(providerRequest.budgetLedger.snapshot()).toMatchObject({
+        modelCallsInitiated: 0,
+        outputTokensRemaining: 100,
+      });
+    },
+  );
+
   it("fails Codex CLI closed before the subprocess can execute", async () => {
     let executed = false;
     const cli = new CodexCliTransport(".", async () => {

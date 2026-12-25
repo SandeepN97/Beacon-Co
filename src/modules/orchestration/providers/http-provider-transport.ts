@@ -69,6 +69,26 @@ function classifyHttpError(provider: ProviderId, status: number): ProviderExecut
   );
 }
 
+/**
+ * Statuses with which a provider refuses a request instead of running it. The
+ * response is the final outcome of a non-streaming call, so no generation is
+ * still in flight. Every other failure stays ambiguous and is deliberately
+ * excluded: a timeout, conflict, or 5xx (including one from a gateway in front
+ * of the provider) does not prove that upstream generation stopped.
+ */
+const DEFINITIVE_REJECTION_STATUSES: ReadonlySet<number> = new Set([
+  400, 401, 403, 404, 413, 422, 429,
+]);
+
+/** Only meaningful for an error thrown by a trusted HttpProviderTransport. */
+export function isDefinitiveProviderRejection(error: unknown): boolean {
+  return (
+    error instanceof ProviderExecutionError &&
+    error.statusCode !== null &&
+    DEFINITIVE_REJECTION_STATUSES.has(error.statusCode)
+  );
+}
+
 export class HttpProviderTransport implements ProviderTransport {
   private readonly credentials: ProviderCredentials;
   private readonly fetchImplementation: typeof fetch;

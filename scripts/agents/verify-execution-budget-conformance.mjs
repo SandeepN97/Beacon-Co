@@ -75,6 +75,12 @@ const REQUIRED_SCENARIOS = [
   "prevents a stale writer append racing with takeover from becoming authoritative history",
   "rejects a stale writer evidence append after takeover",
   "rejects impossible writer-fence regression during recovery",
+  // A provider refusal must not strand the lineage, and an ambiguous failure
+  // must still block it.
+  "lets an ordinary provider switch continue on the same lineage after a definitive capacity rejection",
+  "records HTTP 429 as a terminal provider rejection without releasing its reservation",
+  "keeps the lineage blocked after ambiguous HTTP 503 even when budget remains",
+  "keeps the lineage blocked after ambiguous HTTP 504 even when budget remains",
 ];
 
 function sha256(content) {
